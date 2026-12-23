@@ -1,0 +1,209 @@
+pool:
+  name: Default
+
+parameters:
+
+  - name: dev
+    displayName: dev-infra
+    type: boolean
+    default: true
+
+  - name: qa
+    displayName: qa-infra
+    type: boolean
+    default: true
+
+  - name: prod
+    displayName: prod-infra
+    type: boolean
+    default: true
+
+
+trigger:
+  branches:
+    include:
+      - main
+      - features/*
+
+
+
+stages:
+
+  - stage: infracost
+    displayName: Infracost
+    dependsOn: []
+    condition: and(
+      succeeded(),
+      ${{ eq(parameters.infracost, true) }},
+      or(
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        startsWith(variables['Build.SourceBranch'], 'refs/heads/features/'),
+        and(
+          eq(variables['Build.Reason'], 'PullRequest'),
+          startsWith(variables['System.PullRequest.SourceBranch'], 'refs/heads/features/'))))
+
+    jobs: 
+      - job: infracost
+        displayName: Run Infracost
+        steps:
+        - task: PowerShell@2
+          displayName: Infracost Scan
+          continueOnError: true
+          inputs:
+            targetType: 'inline'
+            script: |
+              cd "$(System.DefaultWorkingDirectory)/variables2604"
+              
+              infracost breakdown ` --path "$(System.DefaultWorkingDirectory)/variables2604" ` --terraform-var-file my.tfvars
+              
+
+  - stage: tflint
+    displayName: TFLint
+    dependsOn: []
+
+    condition: and(
+      succeeded(),
+      ${{ eq(parameters.tflint, true) }},
+      or(
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        startsWith(variables['Build.SourceBranch'], 'refs/heads/features/'),
+        and(
+          eq(variables['Build.Reason'], 'PullRequest'),
+          startsWith(variables['System.PullRequest.SourceBranch'], 'refs/heads/features/'))))
+
+    jobs:
+      - job: tflint
+        displayName: Run TFLint
+
+        steps:
+
+          - task: PowerShell@2
+            displayName: TFLint Scan
+            inputs:
+              targetType: 'inline'
+              script: |
+                tflint --chdir="$(System.DefaultWorkingDirectory)/variables2604"  
+                
+                if ($LASTEXITCODE -ne 0) {
+                                  Write-Host 
+                                  exit 0
+                                }
+                
+
+  - stage: terraformplan
+    displayName: Terraform Plan
+
+    dependsOn:
+      - infracost
+      - tflint
+
+    condition: and(
+      succeeded(),
+      ${{ eq(parameters.terraformplan, true) }},
+      or(
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        startsWith(variables['Build.SourceBranch'], 'refs/heads/features/'),
+        and(
+          eq(variables['Build.Reason'], 'PullRequest'),
+          startsWith(variables['System.PullRequest.SourceBranch'], 'refs/heads/features/'))))
+
+    jobs:
+
+      - job: plan
+        displayName: Terraform Plan
+        steps:
+          - task: TerraformTask@5
+            displayName: Terraform Init
+            inputs:
+              provider: azurerm
+              command: init
+
+              workingDirectory: '$(System.DefaultWorkingDirectory)/variables2604'
+
+              backendServiceArm: 'azure-pipeline-YAML'
+              backendAzureRmResourceGroupName: 'pipeline'
+              backendAzureRmStorageAccountName: 'pipelin101storge'
+              backendAzureRmContainerName: 'statefile'
+              backendAzureRmKey: 'var.terraform.tfstate'
+
+          - task: TerraformTask@5
+            displayName: Terraform Validate
+
+            inputs:
+              provider: azurerm
+              command: validate
+
+              workingDirectory: '$(System.DefaultWorkingDirectory)/variables2604'
+
+          - task: TerraformTask@5
+            displayName: Terraform Plan
+
+            inputs:
+              provider: azurerm
+              command: plan
+
+              workingDirectory: '$(System.DefaultWorkingDirectory)/variables2604'
+
+              environmentServiceNameAzureRM: 'azure-pipeline-YAML'
+
+  - stage: terraformapply
+    displayName: Terraform Apply
+
+    dependsOn:
+      - terraformplan
+
+    condition: and(
+      succeeded(),
+      ${{ eq(parameters.terraformapply, true) }},
+      eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+      ne(variables['Build.Reason'], 'PullRequest'))
+
+    jobs:
+
+      - job: apply
+        displayName: Terraform Apply
+
+        steps:
+          - task: TerraformTask@5
+            displayName: Terraform Init
+            inputs:
+              provider: azurerm
+              command: init
+
+              workingDirectory: '$(System.DefaultWorkingDirectory)/variables2604'
+
+              backendServiceArm: 'azure-pipeline-YAML'
+              backendAzureRmResourceGroupName: 'pipeline'
+              backendAzureRmStorageAccountName: 'pipelin101storge'
+              backendAzureRmContainerName: 'statefile'
+              backendAzureRmKey: 'var.terraform.tfstate'
+
+          - task: TerraformTask@5
+            displayName: Terraform Plan
+
+            inputs:
+              provider: azurerm
+              command: plan
+
+              workingDirectory: '$(System.DefaultWorkingDirectory)/variables2604'
+
+              environmentServiceNameAzureRM: 'azure-pipeline-YAML'
+
+          - task: TerraformTask@5
+            displayName: Terraform Apply
+
+            inputs:
+              provider: azurerm
+              command: apply
+
+              workingDirectory: '$(System.DefaultWorkingDirectory)/variables2604'
+
+              environmentServiceNameAzureRM: 'azure-pipeline-YAML'
+          - task: TerraformTask@5
+            displayName: terraform destroy
+            inputs:
+              provider: 'azurerm'
+              command: 'destroy'
+              workingDirectory: '$(System.DefaultWorkingDirectory)/variables2604'
+              environmentServiceNameAzureRM: 'azure-pipeline-YAML'
+
